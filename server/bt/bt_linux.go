@@ -2,6 +2,7 @@ package bt
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,7 +46,20 @@ type Listener struct {
 
 	mu    sync.Mutex
 	conns map[string]*conn
+
+	done      chan struct{}
+	closeOnce sync.Once
 }
+
+const (
+	bluezService = "org.bluez"
+	bluezObject  = "/org/bluez"
+
+	// A restarted bluetoothd takes a moment to export ProfileManager1, so the
+	// matching signal can arrive before a fresh registration would succeed.
+	registerAttempts = 25
+	registerBackoff  = 200 * time.Millisecond
+)
 
 type conn struct {
 	mac string
@@ -55,15 +69,44 @@ type conn struct {
 
 // Listen registers the XPadLink RFCOMM service with BlueZ. Pair the phone with
 // the PC in the system settings first.
+//
+// BlueZ keeps profile registrations in memory only, so restarting bluetoothd
+// silently drops ours and the phone's SDP lookup then fails before it can
+// connect. Listen watches for bluetoothd coming back and registers again.
 func Listen(log *slog.Logger, on Handler) (*Listener, error) {
 	bus, err := dbus.SystemBus()
 	if err != nil {
 		return nil, fmt.Errorf("system bus: %w", err)
 	}
-	l := &Listener{bus: bus, log: log, on: on, conns: map[string]*conn{}}
+	l := &Listener{bus: bus, log: log, on: on, conns: map[string]*conn{}, done: make(chan struct{})}
 	if err := bus.Export(&profile{l}, profilePath, "org.bluez.Profile1"); err != nil {
+		bus.Close()
 		return nil, fmt.Errorf("export profile: %w", err)
 	}
+	if err := l.register(); err != nil {
+		bus.Close()
+		return nil, fmt.Errorf("register profile (is bluetoothd running?): %w", err)
+	}
+	// Watch for org.bluez losing and regaining its bus name. The match is added
+	// after the initial registration so this only fires on later changes.
+	if err := bus.AddMatchSignal(
+		dbus.WithMatchObjectPath("/org/freedesktop/DBus"),
+		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"),
+		dbus.WithMatchArg(0, bluezService),
+	); err != nil {
+		l.unregister()
+		bus.Close()
+		return nil, fmt.Errorf("watch bluetoothd: %w", err)
+	}
+	sig := make(chan *dbus.Signal, 8)
+	bus.Signal(sig)
+	go l.watch(sig)
+	return l, nil
+}
+
+// register publishes the RFCOMM profile and its SDP record with BlueZ.
+func (l *Listener) register() error {
 	opts := map[string]dbus.Variant{
 		"Name":          dbus.MakeVariant("XPadLink"),
 		"Role":          dbus.MakeVariant("server"),
@@ -74,11 +117,76 @@ func Listen(log *slog.Logger, on Handler) (*Listener, error) {
 		"RequireAuthentication": dbus.MakeVariant(true),
 		"RequireAuthorization":  dbus.MakeVariant(false),
 	}
-	call := bus.Object("org.bluez", "/org/bluez").Call("org.bluez.ProfileManager1.RegisterProfile", 0, profilePath, ServiceUUID, opts)
-	if call.Err != nil {
-		return nil, fmt.Errorf("register profile (is bluetoothd running?): %w", call.Err)
+	call := l.bus.Object(bluezService, bluezObject).Call("org.bluez.ProfileManager1.RegisterProfile", 0, profilePath, ServiceUUID, opts)
+	if err := call.Err; err != nil {
+		var derr dbus.Error
+		if errors.As(err, &derr) && derr.Name == "org.bluez.Error.AlreadyExists" {
+			return nil
+		}
+		return err
 	}
-	return l, nil
+	return nil
+}
+
+func (l *Listener) unregister() {
+	l.bus.Object(bluezService, bluezObject).Call("org.bluez.ProfileManager1.UnregisterProfile", 0, profilePath)
+}
+
+// watch re-registers the profile when bluetoothd restarts, and drops stale
+// connections while it is gone. The channels are closed when the bus closes.
+func (l *Listener) watch(sig <-chan *dbus.Signal) {
+	for {
+		select {
+		case <-l.done:
+			return
+		case s, ok := <-sig:
+			if !ok {
+				return
+			}
+			if s.Name != "org.freedesktop.DBus.NameOwnerChanged" || len(s.Body) != 3 {
+				continue
+			}
+			name, _ := s.Body[0].(string)
+			oldOwner, _ := s.Body[1].(string)
+			newOwner, _ := s.Body[2].(string)
+			if name != bluezService {
+				continue
+			}
+			if newOwner == "" {
+				l.log.Warn("bluetoothd stopped", "owner", oldOwner)
+				l.dropAll()
+				continue
+			}
+			l.log.Info("bluetoothd started, re-registering profile")
+			l.reregister()
+		}
+	}
+}
+
+func (l *Listener) reregister() {
+	var err error
+	for attempt := 1; attempt <= registerAttempts; attempt++ {
+		if err = l.register(); err == nil {
+			l.log.Info("bluetooth profile re-registered")
+			return
+		}
+		select {
+		case <-l.done:
+			return
+		case <-time.After(registerBackoff):
+		}
+	}
+	l.log.Error("bluetooth profile re-registration failed", "err", err)
+}
+
+func (l *Listener) dropAll() {
+	l.mu.Lock()
+	conns := l.conns
+	l.conns = map[string]*conn{}
+	l.mu.Unlock()
+	for _, c := range conns {
+		c.f.Close()
+	}
 }
 
 // Send writes a packet to the device, if it is connected.
@@ -96,7 +204,8 @@ func (l *Listener) Send(mac string, pkt []byte) {
 }
 
 func (l *Listener) Close() error {
-	l.bus.Object("org.bluez", "/org/bluez").Call("org.bluez.ProfileManager1.UnregisterProfile", 0, profilePath)
+	l.closeOnce.Do(func() { close(l.done) })
+	l.unregister()
 	l.mu.Lock()
 	for _, c := range l.conns {
 		c.f.Close()
