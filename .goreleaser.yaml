@@ -1,5 +1,5 @@
 version: 2
-project_name: xpadlink
+project_name: xpadlink-relay
 
 builds:
   - id: xpadlinkd
@@ -22,6 +22,7 @@ archives:
     name_template: "xpadlinkd-{{ .Os }}-{{ .Arch }}"
     files:
       - README.md
+      - LICENSE
       - src: 99-xpadlink-uinput.rules
         strip_parent: true
 

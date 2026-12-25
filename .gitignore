@@ -1,5 +1,10 @@
 /server/xpadlinkd
 /app/xpadlink_app/
 /dist/
+/.toolchain/
+/*.apk
+*.keystore
+*.jks
+key.properties
 # A global "lib/" rule would otherwise hide the Flutter source
 !/app/lib/
