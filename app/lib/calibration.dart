@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'channels.dart';
 import 'log.dart';
 import 'protocol.dart';
 import 'theme.dart';
@@ -166,8 +166,6 @@ class CalibrationScreen extends StatefulWidget {
 
 class _CalibrationScreenState extends State<CalibrationScreen> {
   static final _log = Log('calibration');
-  static const _padChannel = EventChannel('xpadlink/gamepad');
-  static const _motionChannel = EventChannel('xpadlink/motion');
 
   final _store = CalibrationStore();
   StreamSubscription<dynamic>? _padSub;
@@ -211,9 +209,9 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
     _store.loadMotion().then((c) {
       if (mounted) setState(() => _motion = c);
     });
-    _padSub = _padChannel.receiveBroadcastStream().listen(_onPad,
+    _padSub = padEvents.listen(_onPad,
         onError: (Object e) => _log.e('gamepad channel error', e));
-    _motionSub = _motionChannel.receiveBroadcastStream().listen(_onMotion,
+    _motionSub = motionEvents.listen(_onMotion,
         onError: (Object e) => _log.e('motion channel error', e));
     _tick = Timer.periodic(const Duration(milliseconds: 60), (_) {
       if (mounted) setState(() {});
@@ -246,10 +244,10 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       _rrx = math.max(_rrx, (_rx - _rcx).abs());
       _rry = math.max(_rry, (_ry - _rcy).abs());
     }
-    _padName ??= m['name'] as String?;
-    if (_padName != null && widget.padName == null && _pad.ltMax == 255 && _pad.ltMin == 0) {
+    final name = m['name'] as String?;
+    if (_padName == null && name != null) {
       // First input from a pad we hadn't seen: pull its saved values in.
-      final name = _padName!;
+      _padName = name;
       _store.loadPad(name).then((c) {
         if (mounted) setState(() => _pad = c);
       });

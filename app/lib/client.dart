@@ -98,17 +98,19 @@ class PadClient extends ChangeNotifier {
       _log.e('link open failed', e, st);
       rethrow;
     }
+    if (_disposed) return; // the user left while we were connecting
     _timer = Timer.periodic(const Duration(milliseconds: 16), (_) => _tick());
   }
 
   /// Opens the link (UDP socket or Bluetooth connection).
   Future<void> _openLink() async {
     final bt = _btAddress;
-    final PadLink l = bt != null ? BtLink(bt) : UdpLink(_host!, _port, _localPort);
+    final PadLink l = bt != null ? BtLink(bt) : UdpLink(_host!, _port, _localPort, onlyFromHost: true);
     l
       ..onPacket = ((b) => _onPacket(l, b))
       ..onBroken = ((why) => _linkBroken(l, why));
     await l.open();
+    if (_disposed) return l.close();
     if (l is UdpLink) _localPort = l.localPort;
     _link = l;
   }

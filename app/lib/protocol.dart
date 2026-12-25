@@ -13,8 +13,14 @@ const int kAnnounce = 7;
 const int kReject = 8;
 const int kRumble = 9;
 const int kMotion = 10;
+const int kPad = 11; // protocol v2: a v1 packet wrapped with a pad id
 const int kRejectBadToken = 1;
 const int kRejectFull = 2;
+const int kRejectVersion = 3;
+const int kVersion = 2;
+const int kPadHeaderLen = 8;
+const int kPadProbe = 0xFF; // checks the link and the token, takes no slot
+const int kMaxPadIds = 16;
 const int kStateLen = 18;
 
 /// Button bits, Xbox 360 layout. Same values in proto.go and MainActivity.kt.
@@ -54,6 +60,16 @@ class PadState {
     ..ry = ry
     ..lt = lt
     ..rt = rt;
+
+  void copyFrom(PadState o) {
+    buttons = o.buttons;
+    lx = o.lx;
+    ly = o.ly;
+    rx = o.rx;
+    ry = o.ry;
+    lt = o.lt;
+    rt = o.rt;
+  }
 
   bool sameAs(PadState o) =>
       buttons == o.buttons &&
@@ -125,4 +141,25 @@ Uint8List encodeMotion(int seq, PadMotion m) {
     b.setFloat32(16 + 4 * i, m.gyro[i], Endian.little);
   }
   return b.buffer.asUint8List();
+}
+
+/// Wraps a v1 packet for one of several pads on this phone. [client] is a random
+/// u32 per install, so the server knows us again after an address change.
+Uint8List encodePad(int pad, int client, Uint8List inner) {
+  final b = Uint8List(kPadHeaderLen + inner.length);
+  b[0] = kMagic;
+  b[1] = kPad;
+  b[2] = kVersion;
+  b[3] = pad;
+  ByteData.sublistView(b).setUint32(4, client, Endian.little);
+  b.setAll(kPadHeaderLen, inner);
+  return b;
+}
+
+/// Unwraps [encodePad]. Null if malformed or another protocol version.
+({int pad, int client, Uint8List inner})? parsePad(Uint8List b) {
+  if (b.length < kPadHeaderLen + 2 || b[0] != kMagic || b[1] != kPad || b[2] != kVersion) return null;
+  final inner = b.sublist(kPadHeaderLen);
+  if (inner[0] != kMagic) return null;
+  return (pad: b[3], client: ByteData.sublistView(b).getUint32(4, Endian.little), inner: inner);
 }

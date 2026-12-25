@@ -24,13 +24,17 @@ abstract class PadLink {
 /// Wi-Fi: one UDP socket. Prefers the previous local port, so the server still
 /// sees the same address and keeps our session (and player slot).
 class UdpLink extends PadLink {
-  UdpLink(this.host, this.port, this.preferredPort);
+  UdpLink(this.host, this.port, this.preferredPort, {this.onlyFromHost = false});
 
   static final _log = Log('udp');
 
   final InternetAddress host;
   final int port;
   final int preferredPort;
+
+  /// Drops packets from any other address. Protocol v1 needs it: its packets carry
+  /// nothing that shows they come from our server. v2 packets carry the client id.
+  final bool onlyFromHost;
   RawDatagramSocket? _sock;
 
   int get localPort => _sock?.port ?? 0;
@@ -51,6 +55,10 @@ class UdpLink extends PadLink {
       (e) {
         if (e != RawSocketEvent.read) return;
         for (var d = s.receive(); d != null; d = s.receive()) {
+          if (onlyFromHost && (d.address != host || d.port != port)) {
+            _log.e('ignored packets from ${d.address.address}:${d.port}, not the server');
+            continue;
+          }
           onPacket(d.data);
         }
       },
@@ -82,7 +90,11 @@ class BtLink extends PadLink {
 
   static final _log = Log('bt');
   static const _method = MethodChannel('xpadlink/bt');
-  static const _events = EventChannel('xpadlink/bt/rx');
+  static final _events = const EventChannel('xpadlink/bt/rx').receiveBroadcastStream();
+
+  /// The link that owns the one native connection. An older link that ends late
+  /// must not close it.
+  static BtLink? _current;
 
   final String address;
   StreamSubscription<dynamic>? _sub;
@@ -99,7 +111,8 @@ class BtLink extends PadLink {
 
   @override
   Future<void> open() async {
-    _sub = _events.receiveBroadcastStream().listen((e) {
+    _current = this;
+    _sub = _events.listen((e) {
       if (e is Uint8List) {
         onPacket(e);
       } else if (e == 'closed') {
@@ -129,6 +142,7 @@ class BtLink extends PadLink {
     _closed = true;
     _sub?.cancel();
     _sub = null;
+    if (!identical(_current, this)) return;
     _method.invokeMethod<void>('close').catchError((Object _) {});
   }
 }

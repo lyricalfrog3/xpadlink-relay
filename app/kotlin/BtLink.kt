@@ -17,7 +17,8 @@ import kotlin.concurrent.withLock
  *
  * Writes go through one thread. A blocking write on a congested link must not
  * pile up seconds of old input, so only the newest state and the newest motion
- * packet wait for it. Hello and bye are never dropped.
+ * packet wait for it (the newest state of each pad when relaying several).
+ * Hello and bye are never dropped.
  */
 @SuppressLint("MissingPermission")
 class BtLink(
@@ -32,7 +33,12 @@ class BtLink(
 
         private const val MAGIC: Byte = 0xA7.toByte()
         private const val TYPE_STATE: Byte = 4
+        private const val TYPE_BYE: Byte = 5
         private const val TYPE_MOTION: Byte = 10
+
+        /** v2 envelope: magic, type, version, pad, client u32, then a whole v1 packet. */
+        private const val TYPE_ENVELOPE: Byte = 11
+        private const val ENVELOPE_SIZE = 8
         private const val MAX_PACKET = 512
 
         /** Paired devices as name and address. */
@@ -47,6 +53,7 @@ class BtLink(
     private val control = ArrayDeque<ByteArray>()
     private var state: ByteArray? = null
     private var motion: ByteArray? = null
+    private val padStates = LinkedHashMap<Byte, ByteArray>()
     @Volatile private var closed = false
     private var socket: BluetoothSocket? = null
 
@@ -78,11 +85,24 @@ class BtLink(
             when {
                 pkt.size > 1 && pkt[0] == MAGIC && pkt[1] == TYPE_STATE -> state = pkt
                 pkt.size > 1 && pkt[0] == MAGIC && pkt[1] == TYPE_MOTION -> motion = pkt
-                else -> control.addLast(pkt)
+                // An overwrite keeps the pad's place in line, so a busy pad can't starve the others.
+                innerType(pkt) == TYPE_STATE -> padStates[pkt[3]] = pkt
+                else -> {
+                    if (innerType(pkt) == TYPE_BYE) padStates.remove(pkt[3])
+                    control.addLast(pkt)
+                }
             }
             wake.signalAll()
         }
     }
+
+    /** Type of the packet inside a v2 envelope, null for anything else. */
+    private fun innerType(pkt: ByteArray): Byte? =
+        if (pkt.size > ENVELOPE_SIZE + 1 && pkt[0] == MAGIC && pkt[1] == TYPE_ENVELOPE && pkt[ENVELOPE_SIZE] == MAGIC) {
+            pkt[ENVELOPE_SIZE + 1]
+        } else {
+            null
+        }
 
     /** Stops accepting packets, flushes what is queued (a bye), then closes the socket. */
     fun close() {
@@ -132,6 +152,7 @@ class BtLink(
             control.removeFirstOrNull()?.let { return it }
             if (closed) return null
             state?.let { state = null; return it }
+            padStates.keys.firstOrNull()?.let { return padStates.remove(it) }
             motion?.let { motion = null; return it }
             wake.await()
         }

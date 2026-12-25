@@ -255,3 +255,33 @@ class BarButton extends StatelessWidget {
         ),
       );
 }
+
+/// Labelled so it reads as "leave this view", top left where a thumb expects it.
+class ExitButton extends StatelessWidget {
+  const ExitButton({super.key, required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: C.panel.withAlpha(204),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: C.line),
+        ),
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 14, 0),
+            child: SizedBox(
+              height: 42,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.chevron_left, size: 24, color: C.ink),
+                Text('BACK', style: display(12, spacing: 1.8)),
+              ]),
+            ),
+          ),
+        ),
+      );
+}

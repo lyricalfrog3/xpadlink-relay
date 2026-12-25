@@ -6,12 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'calibration.dart';
+import 'channels.dart';
 import 'client.dart';
 import 'discovery.dart';
 import 'link.dart';
 import 'log.dart';
 import 'onscreen.dart';
 import 'protocol.dart';
+import 'relay_screen.dart';
 import 'servers.dart';
 import 'theme.dart';
 
@@ -42,7 +44,7 @@ class XPadLinkApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'XPadLink',
+        title: 'XPadLink Relay',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         home: const ConnectScreen(),
@@ -78,10 +80,12 @@ class _ConnectScreenState extends State<ConnectScreen>
   @override
   void initState() {
     super.initState();
-    _load().then((_) {
+    _load().then((_) async {
       // Nothing saved yet: start where a new server is found.
       if (_saved.isEmpty && mounted) _tabs.index = _tabWifi;
-      return _scan();
+      // Relay mode is the main screen: go straight to it with the last server.
+      if (_server.text.isNotEmpty && _token.text.isNotEmpty) await _connect();
+      if (mounted) await _scan();
     });
   }
 
@@ -185,9 +189,11 @@ class _ConnectScreenState extends State<ConnectScreen>
     });
   }
 
-  Future<void> _connect() => _open(_server.text.trim(), _token.text.trim());
+  Future<void> _connect({bool phonePad = false}) =>
+      _open(_server.text.trim(), _token.text.trim(), phonePad);
 
-  Future<void> _open(String address, String token) async {
+  Future<void> _open(String address, String token, bool phonePad) async {
+    if (address.isEmpty) return;
     final p = await SharedPreferences.getInstance();
     await p.setString('server', address);
     await p.setString('token', token);
@@ -202,12 +208,14 @@ class _ConnectScreenState extends State<ConnectScreen>
     }
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ControllerScreen(
-        host: host,
-        port: port,
-        token: token,
-        name: _name.text.trim().isEmpty ? 'phone' : _name.text.trim(),
-      ),
+      builder: (_) => phonePad
+          ? ControllerScreen(
+              host: host,
+              port: port,
+              token: token,
+              name: _name.text.trim().isEmpty ? 'phone' : _name.text.trim(),
+            )
+          : RelayScreen(host: host, port: port, token: token),
     ));
   }
 
@@ -257,6 +265,8 @@ class _ConnectScreenState extends State<ConnectScreen>
         TextSpan(text: 'XPAD', style: display(20, spacing: 3.2)),
         TextSpan(text: 'LINK', style: display(20, color: C.lime, spacing: 3.2)),
       ])),
+      const SizedBox(width: 10),
+      const Tag('RELAY', color: C.lime),
       const Spacer(),
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -540,9 +550,9 @@ class _ConnectScreenState extends State<ConnectScreen>
               boxShadow: [BoxShadow(color: C.lime.withAlpha(60), blurRadius: 22)],
             ),
             child: FilledButton.icon(
-              onPressed: _connect,
-              icon: const Icon(Icons.play_arrow_rounded, size: 22),
-              label: Text('CONNECT', style: display(14, color: C.bg, spacing: 2.4)),
+              onPressed: () => _connect(),
+              icon: const Icon(Icons.hub_outlined, size: 20),
+              label: Text('RELAY', style: display(14, color: C.bg, spacing: 2.4)),
               style: FilledButton.styleFrom(
                 backgroundColor: C.lime,
                 foregroundColor: C.bg,
@@ -565,11 +575,23 @@ class _ConnectScreenState extends State<ConnectScreen>
           ),
         ),
       ]),
-      const SizedBox(height: 8),
-      Text(
-        _server.text.startsWith('bt:') ? 'BLUETOOTH · RFCOMM · SLOT AUTO' : 'WI-FI · UDP · SLOT AUTO',
-        style: mono(10, spacing: .8),
-      ),
+      const SizedBox(height: 4),
+      Row(children: [
+        Expanded(
+          child: Text(
+            _server.text.startsWith('bt:') ? 'BLUETOOTH · RFCOMM' : 'WI-FI · UDP',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: mono(10, spacing: .8),
+          ),
+        ),
+        TextButton.icon(
+          onPressed: () => _connect(phonePad: true),
+          icon: const Icon(Icons.smartphone, size: 16),
+          label: const Text('Use phone as gamepad'),
+          style: TextButton.styleFrom(foregroundColor: C.mute, visualDensity: VisualDensity.compact),
+        ),
+      ]),
     ]);
 
     return Container(
@@ -670,8 +692,6 @@ class ControllerScreen extends StatefulWidget {
 }
 
 class _ControllerScreenState extends State<ControllerScreen> {
-  static const _channel = EventChannel('xpadlink/gamepad');
-  static const _motionChannel = EventChannel('xpadlink/motion');
   static const _rumbleChannel = MethodChannel('xpadlink/rumble');
   static final _log = Log('screen');
 
@@ -686,6 +706,7 @@ class _ControllerScreenState extends State<ControllerScreen> {
   MotionCalibration _motionCal = MotionCalibration();
   bool _showOverlay = true;
   String? _error;
+  AppLifecycleListener? _lifecycle;
   Timer? _readout; // refreshes the stick values while the touch controls are hidden
 
   @override
@@ -701,10 +722,12 @@ class _ControllerScreenState extends State<ControllerScreen> {
       _log.e('client start failed', e);
       if (mounted) setState(() => _error = '$e');
     });
-    _padSub = _channel.receiveBroadcastStream().listen(_onPhysical,
+    _padSub = padEvents.listen(_onPhysical,
         onError: (Object e) => _log.e('gamepad channel error', e));
     _calStore.loadMotion().then((c) => _motionCal = c);
     _setMotion(true);
+    // No input arrives without focus, so a held button would stick.
+    _lifecycle = AppLifecycleListener(onInactive: () => _client.state.copyFrom(PadState()));
     _readout = Timer.periodic(const Duration(milliseconds: 120), (_) {
       if (mounted && !_showOverlay) setState(() {});
     });
@@ -728,7 +751,7 @@ class _ControllerScreenState extends State<ControllerScreen> {
       _client.motion = null;
       return;
     }
-    _motionSub = _motionChannel.receiveBroadcastStream().listen((dynamic e) {
+    _motionSub = motionEvents.listen((dynamic e) {
       final v = (e as List).cast<double>();
       _client.setMotion(_motionCal.apply(PadMotion(v.sublist(0, 3), v.sublist(3, 6))));
     }, onError: (Object e) => _log.e('motion channel error', e));
@@ -778,6 +801,7 @@ class _ControllerScreenState extends State<ControllerScreen> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     _readout?.cancel();
     _padSub?.cancel();
     _motionSub?.cancel();
@@ -821,7 +845,7 @@ class _ControllerScreenState extends State<ControllerScreen> {
     final up = _client.connected;
     final problem = _error ?? _client.rejected;
     return Row(children: [
-      _BackButton(onPressed: () => Navigator.of(context).maybePop()),
+      ExitButton(onPressed: () => Navigator.of(context).maybePop()),
       const SizedBox(width: 12),
       RingOfLight(slot: _client.slot, live: up),
       const SizedBox(width: 10),
@@ -894,34 +918,4 @@ class _ControllerScreenState extends State<ControllerScreen> {
       ]),
     );
   }
-}
-
-/// Labelled so it reads as "leave this view", top left where a thumb expects it.
-class _BackButton extends StatelessWidget {
-  const _BackButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) => Material(
-        color: C.panel.withAlpha(204),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: C.line),
-        ),
-        child: InkWell(
-          onTap: onPressed,
-          customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 14, 0),
-            child: SizedBox(
-              height: 42,
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.chevron_left, size: 24, color: C.ink),
-                Text('BACK', style: display(12, spacing: 1.8)),
-              ]),
-            ),
-          ),
-        ),
-      );
 }

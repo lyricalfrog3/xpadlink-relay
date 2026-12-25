@@ -9,6 +9,11 @@ cp lib/*.dart xpadlink_app/lib/
 cp test/*.dart xpadlink_app/test/
 cp kotlin/*.kt xpadlink_app/android/app/src/main/kotlin/com/example/xpadlink/
 
+# Our own app id, so the fork installs next to the original XPadLink.
+gradle=xpadlink_app/android/app/build.gradle.kts
+sed -i 's/applicationId = "com.example.xpadlink"/applicationId = "io.github.lyricalfrog3.xpadlinkrelay"/' "$gradle"
+grep -q 'io.github.lyricalfrog3.xpadlinkrelay' "$gradle"
+
 # Release builds need the INTERNET permission (flutter create only adds it for debug).
 manifest=xpadlink_app/android/app/src/main/AndroidManifest.xml
 grep -q 'android.permission.INTERNET' "$manifest" || \
@@ -20,6 +25,18 @@ grep -q 'android:screenOrientation' "$manifest" || \
 
 grep -q 'android.permission.VIBRATE' "$manifest" || \
   sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE"/>\n    <application#' "$manifest"
+
+# Predictive back would take a controller's Back button before the app sees it.
+grep -q 'enableOnBackInvokedCallback' "$manifest" || \
+  sed -i 's#<application#<application\n        android:enableOnBackInvokedCallback="false"#' "$manifest"
+
+sed -i 's#android:label="xpadlink"#android:label="XPadLink Relay"#' "$manifest"
+
+# Keep tokens and the client id out of cloud backups and phone-to-phone copies.
+mkdir -p xpadlink_app/android/app/src/main/res/xml
+cp data_extraction_rules.xml xpadlink_app/android/app/src/main/res/xml/
+grep -q 'android:allowBackup' "$manifest" || \
+  sed -i 's#<application#<application\n        android:allowBackup="false"\n        android:dataExtractionRules="@xml/data_extraction_rules"#' "$manifest"
 
 # Bluetooth: BLUETOOTH_CONNECT on Android 12+, the old pair on older versions.
 grep -q 'android.permission.BLUETOOTH_CONNECT' "$manifest" || \
@@ -64,7 +81,6 @@ open(p, "w").write(s.replace("  uses-material-design: true\n", decl, 1))
 PY
 
 # Release signing: use android/key.properties when present (CI writes it), else the debug key.
-gradle=xpadlink_app/android/app/build.gradle.kts
 grep -q keystoreProps "$gradle" || python3 - "$gradle" <<'PY'
 import sys
 p = sys.argv[1]
@@ -97,7 +113,7 @@ mkdir -p xpadlink_app/assets
 cp assets/logo*.png xpadlink_app/assets/
 cp flutter_launcher_icons.yaml xpadlink_app/
 
-(cd xpadlink_app && flutter pub add shared_preferences && \
-  flutter pub add --dev flutter_launcher_icons && \
+(cd xpadlink_app && flutter pub add 'shared_preferences:^2.5.6' && \
+  flutter pub add --dev "flutter_launcher_icons:^0.14.4" && \
   dart run flutter_launcher_icons)
 echo "Done. Run: cd xpadlink_app && flutter run   (phone connected with USB debugging)"

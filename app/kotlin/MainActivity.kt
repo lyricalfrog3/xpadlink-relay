@@ -28,11 +28,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
-import kotlin.math.abs
-import kotlin.math.max
 
 /** Button bits, Xbox 360 layout. Same values as server/proto/proto.go and app/lib/protocol.dart. */
-private object Btn {
+internal object Btn {
     const val A = 1 shl 0
     const val B = 1 shl 1
     const val X = 1 shl 2
@@ -74,19 +72,10 @@ class MainActivity : FlutterActivity() {
     private var prevQ: FloatArray? = null
     private var prevQNs = 0L
 
-    private var faceBits = 0
-    private var keyDpad = 0
-    private var hatDpad = 0
-    private var lx = 0f
-    private var ly = 0f
-    private var rx = 0f
-    private var ry = 0f
-    private var ltAxis = 0f
-    private var rtAxis = 0f
-    private var ltKey = false
-    private var ltHasAxis = false
-    private var rtHasAxis = false
-    private var rtKey = false
+    /** All pads merged into one; relay mode keeps them apart in [relay]. */
+    private val input = PadInput()
+    private val relay = RelayInput(this)
+    private var resumed = false
     private var deviceName = "gamepad"
 
     /** Last physical pad that sent input: rumble goes there if it has motors. */
@@ -96,12 +85,23 @@ class MainActivity : FlutterActivity() {
     private val lastLog = HashMap<String, Long>()
 
     private val deviceListener = object : InputManager.InputDeviceListener {
-        override fun onInputDeviceAdded(id: Int) = logDevice("added", InputDevice.getDevice(id))
+        override fun onInputDeviceAdded(id: Int) {
+            logDevice("added", InputDevice.getDevice(id))
+            relay.refresh(id)
+        }
         override fun onInputDeviceRemoved(id: Int) {
             Log.i(TAG, "input device removed id=$id")
             seenDevices.remove(id)
+            relay.removed(id)
+            if (id == padDeviceId && !relay.active) { // unplugged or out of battery: let go
+                input.reset()
+                if (sink != null) emit()
+            }
         }
-        override fun onInputDeviceChanged(id: Int) = logDevice("changed", InputDevice.getDevice(id))
+        override fun onInputDeviceChanged(id: Int) {
+            logDevice("changed", InputDevice.getDevice(id))
+            relay.refresh(id)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,6 +111,25 @@ class MainActivity : FlutterActivity() {
         val im = getSystemService(INPUT_SERVICE) as InputManager
         im.registerInputDeviceListener(deviceListener, null)
         for (id in InputDevice.getDeviceIds()) logDevice("present", InputDevice.getDevice(id))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        relay.setFocused(hasWindowFocus())
+    }
+
+    override fun onPause() {
+        resumed = false
+        relay.setFocused(false)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        relay.setFocused(hasFocus && resumed)
+        // Dart releases what is held. Forget it here too, or the next event sends it again.
+        if (!hasFocus && !relay.active) input.reset()
     }
 
     /** BLUETOOTH_CONNECT is a runtime permission from Android 12. */
@@ -160,6 +179,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         btClose()
+        relay.stop()
         stopMotion()
         (getSystemService(INPUT_SERVICE) as InputManager).unregisterInputDeviceListener(deviceListener)
         Log.i(TAG, "MainActivity destroyed")
@@ -179,7 +199,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /** Rate-limited log so a held button or stick doesn't flood logcat. */
-    private fun logLimited(key: String, msg: String) {
+    internal fun logLimited(key: String, msg: String) {
         val now = System.currentTimeMillis()
         if (now - (lastLog[key] ?: 0L) < LOG_EVERY_MS) return
         lastLog[key] = now
@@ -261,6 +281,37 @@ class MainActivity : FlutterActivity() {
                     sink = null
                 }
             })
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "xpadlink/relay/events")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(args: Any?, events: EventChannel.EventSink?) {
+                    // The merged state gets no more events: don't leave a button held in it.
+                    input.reset()
+                    if (sink != null) emit()
+                    events?.let { relay.start(it) }
+                }
+
+                override fun onCancel(args: Any?) = relay.stop()
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xpadlink/relay")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "rumble" -> result.success(
+                        relay.rumble(
+                            call.argument<Int>("id") ?: -1,
+                            call.argument<Int>("strong") ?: 0,
+                            call.argument<Int>("weak") ?: 0,
+                            call.argument<Int>("ms") ?: 0,
+                        )
+                    )
+                    "dim" -> {
+                        relay.dim(call.argument<Boolean>("on") ?: false)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     /**
@@ -350,7 +401,7 @@ class MainActivity : FlutterActivity() {
         Log.i(TAG, "motion stopped")
     }
 
-    private fun padVibratorCount(d: InputDevice): Int = try {
+    internal fun padVibratorCount(d: InputDevice): Int = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) d.vibratorManager.vibratorIds.size
         else @Suppress("DEPRECATION") if (d.vibrator.hasVibrator()) 1 else 0
     } catch (e: Exception) {
@@ -364,8 +415,11 @@ class MainActivity : FlutterActivity() {
             @Suppress("DEPRECATION") getSystemService(VIBRATOR_SERVICE) as Vibrator
         }
 
+    internal fun rumbleMs(ms: Int) = (if (ms == 0) 2000 else ms).coerceIn(1, 10000).toLong()
+
     /** Rumble from a game: strong and weak motors, 0..65535; ms 0 means "until stopped". */
     private fun vibrate(strong: Int, weak: Int, ms: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return // VibrationEffect needs API 26
         val pad = if (padDeviceId >= 0) InputDevice.getDevice(padDeviceId) else null
         if (strong == 0 && weak == 0) {
             try {
@@ -376,7 +430,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        val dur = (if (ms == 0) 2000 else ms).coerceIn(1, 10000).toLong()
+        val dur = rumbleMs(ms)
         val s = strong * 255 / 65535
         val w = weak * 255 / 65535
         if (pad != null && padVibratorCount(pad) > 0 && vibratePad(pad, s, w, dur)) {
@@ -407,7 +461,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun vibratePad(d: InputDevice, s: Int, w: Int, dur: Long): Boolean = try {
+    internal fun vibratePad(d: InputDevice, s: Int, w: Int, dur: Long): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vm = d.vibratorManager
             val ids = vm.vibratorIds
@@ -433,42 +487,16 @@ class MainActivity : FlutterActivity() {
         false
     }
 
-    private fun cancelPad(d: InputDevice) {
+    internal fun cancelPad(d: InputDevice) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) d.vibratorManager.cancel()
         else @Suppress("DEPRECATION") d.vibrator.cancel()
     }
 
-    private fun isPad(source: Int) =
-        (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-
-    private fun faceBit(code: Int): Int = when (code) {
-        KeyEvent.KEYCODE_BUTTON_A -> Btn.A
-        KeyEvent.KEYCODE_BUTTON_B -> Btn.B
-        KeyEvent.KEYCODE_BUTTON_X -> Btn.X
-        KeyEvent.KEYCODE_BUTTON_Y -> Btn.Y
-        KeyEvent.KEYCODE_BUTTON_L1 -> Btn.LB
-        KeyEvent.KEYCODE_BUTTON_R1 -> Btn.RB
-        KeyEvent.KEYCODE_BUTTON_SELECT -> Btn.BACK
-        KeyEvent.KEYCODE_BUTTON_START -> Btn.START
-        KeyEvent.KEYCODE_BUTTON_MODE -> Btn.GUIDE
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> Btn.L3
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> Btn.R3
-        else -> 0
-    }
-
-    private fun dpadBit(code: Int): Int = when (code) {
-        KeyEvent.KEYCODE_DPAD_UP -> Btn.D_UP
-        KeyEvent.KEYCODE_DPAD_DOWN -> Btn.D_DOWN
-        KeyEvent.KEYCODE_DPAD_LEFT -> Btn.D_LEFT
-        KeyEvent.KEYCODE_DPAD_RIGHT -> Btn.D_RIGHT
-        else -> 0
-    }
-
-    private fun setBit(bits: Int, bit: Int, on: Boolean) =
-        if (on) bits or bit else bits and bit.inv()
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean =
+        (relay.active && relay.blocksTouch(e)) || super.dispatchTouchEvent(e)
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (relay.active) return relay.key(e) || super.dispatchKeyEvent(e)
         if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) {
             return super.dispatchKeyEvent(e)
         }
@@ -476,23 +504,14 @@ class MainActivity : FlutterActivity() {
         val pad = isPad(e.source)
         if (pad) padDeviceId = e.deviceId
         noteDevice(e)
-        val face = faceBit(e.keyCode)
-        val dpad = if (pad) dpadBit(e.keyCode) else 0
-
-        when {
-            face != 0 -> faceBits = setBit(faceBits, face, down)
-            dpad != 0 -> keyDpad = setBit(keyDpad, dpad, down)
-            pad && e.keyCode == KeyEvent.KEYCODE_BUTTON_L2 -> ltKey = down
-            pad && e.keyCode == KeyEvent.KEYCODE_BUTTON_R2 -> rtKey = down
-            else -> {
-                if (pad) {
-                    logLimited(
-                        "key${e.keyCode}",
-                        "unmapped pad key ${KeyEvent.keyCodeToString(e.keyCode)} from '${e.device?.name}'"
-                    )
-                }
-                return super.dispatchKeyEvent(e)
+        if (!input.key(e.keyCode, down, pad)) {
+            if (pad) {
+                logLimited(
+                    "key${e.keyCode}",
+                    "unmapped pad key ${KeyEvent.keyCodeToString(e.keyCode)} from '${e.device?.name}'"
+                )
             }
+            return super.dispatchKeyEvent(e)
         }
         if (e.repeatCount > 0) return true
         e.device?.name?.let { deviceName = it }
@@ -501,6 +520,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        if (relay.active) return relay.motion(e) || super.dispatchGenericMotionEvent(e)
         val joystick = (e.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
         if (!joystick || e.action != MotionEvent.ACTION_MOVE) {
             if (e.source != 0 && e.action != MotionEvent.ACTION_HOVER_MOVE) {
@@ -513,39 +533,11 @@ class MainActivity : FlutterActivity() {
         }
         noteDevice(e)
         padDeviceId = e.deviceId
-        lx = e.getAxisValue(MotionEvent.AXIS_X)
-        ly = e.getAxisValue(MotionEvent.AXIS_Y)
-        // Xbox and PS4 pads on Android: right stick is Z/RZ, triggers are LTRIGGER/RTRIGGER.
-        rx = e.getAxisValue(MotionEvent.AXIS_Z)
-        ry = e.getAxisValue(MotionEvent.AXIS_RZ)
-        ltAxis = max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE))
-        rtAxis = max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS))
-        ltHasAxis = hasAxis(e, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE)
-        rtHasAxis = hasAxis(e, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS)
-
-        val hx = e.getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        hatDpad = (if (hy < -0.5f) Btn.D_UP else 0) or
-            (if (hy > 0.5f) Btn.D_DOWN else 0) or
-            (if (hx < -0.5f) Btn.D_LEFT else 0) or
-            (if (hx > 0.5f) Btn.D_RIGHT else 0)
-
+        input.motion(e)
         e.device?.name?.let { deviceName = it }
         emit()
         return true
     }
-
-    private fun i16(v: Float) = (v.coerceIn(-1f, 1f) * 32767f).toInt()
-
-    private fun hasAxis(e: MotionEvent, vararg axes: Int) =
-        axes.any { e.device?.getMotionRange(it, e.source) != null }
-
-    // The L2/R2 key is only a fallback for pads with no analog axis. Pads with
-    // analog (Hall effect) triggers can also send the key at a small pull, which
-    // would pin the trigger to full.
-    private fun trigger(axis: Float, key: Boolean, hasAxis: Boolean) =
-        if (hasAxis) (axis.coerceIn(0f, 1f) * 255f).toInt()
-        else if (key) 255 else (axis.coerceIn(0f, 1f) * 255f).toInt()
 
     private fun emit() {
         val s = sink
@@ -553,17 +545,6 @@ class MainActivity : FlutterActivity() {
             logLimited("nosink", "pad event dropped: Dart is not listening on the gamepad channel")
             return
         }
-        s.success(
-            mapOf(
-                "name" to deviceName,
-                "buttons" to (faceBits or keyDpad or hatDpad),
-                "lx" to i16(lx),
-                "ly" to i16(ly),
-                "rx" to i16(rx),
-                "ry" to i16(ry),
-                "lt" to trigger(ltAxis, ltKey, ltHasAxis),
-                "rt" to trigger(rtAxis, rtKey, rtHasAxis),
-            )
-        )
+        s.success(mapOf("name" to deviceName) + input.state())
     }
 }
