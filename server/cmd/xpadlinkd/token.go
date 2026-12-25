@@ -19,8 +19,12 @@ func tokenPath() (string, error) {
 	return filepath.Join(dir, "xpadlink", "token"), nil
 }
 
+// minTokenLen is the length of a generated token: 64 random bits as hex. Guesses
+// are not limited, so a short token could be found in hours.
+const minTokenLen = 16
+
 func randomToken() (string, error) {
-	b := make([]byte, 4)
+	b := make([]byte, minTokenLen/2)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}

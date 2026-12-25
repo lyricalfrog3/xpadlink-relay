@@ -25,6 +25,7 @@ const (
 
 	headerLen = 16
 	maxSlots  = 4
+	maxSubs   = 64
 
 	// Clients re-request pad data constantly; one that goes quiet is gone.
 	subTimeout = 5 * time.Second
@@ -100,6 +101,15 @@ func (s *Server) Update(slot byte, st proto.State, m proto.Motion) {
 	}
 }
 
+// prune forgets subscribers that went silent. Caller holds mu.
+func (s *Server) prune(now time.Time) {
+	for a, sb := range s.subs {
+		if now.Sub(sb.seen) > subTimeout {
+			delete(s.subs, a)
+		}
+	}
+}
+
 // Remove marks a slot as disconnected.
 func (s *Server) Remove(slot byte) {
 	if int(slot) >= maxSlots {
@@ -170,6 +180,13 @@ func (s *Server) handle(b []byte, from netip.AddrPort) {
 		}
 		s.mu.Lock()
 		if _, known := s.subs[from]; !known {
+			if len(s.subs) >= maxSubs {
+				s.prune(sb.seen)
+			}
+			if len(s.subs) >= maxSubs {
+				s.mu.Unlock()
+				return
+			}
 			s.log.Info("dsu: client subscribed", "from", from, "slot", sb.slot)
 		}
 		s.subs[from] = sb

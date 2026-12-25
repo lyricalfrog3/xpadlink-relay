@@ -26,6 +26,7 @@ const (
 
 	RejectBadToken byte = 1
 	RejectFull     byte = 2
+	RejectVersion  byte = 3
 
 	StateLen = 18
 )
@@ -113,7 +114,7 @@ func MarshalAck(slot byte) []byte { return []byte{Magic, TypeAck, slot} }
 // MarshalNeedHello tells a client the server has no session for its address.
 func MarshalNeedHello() []byte { return []byte{Magic, TypeNeedHello} }
 
-// MarshalReject refuses a hello; reason is RejectBadToken or RejectFull.
+// MarshalReject refuses a hello; reason is one of the Reject constants.
 func MarshalReject(reason byte) []byte { return []byte{Magic, TypeReject, reason} }
 
 // MarshalDiscover builds the broadcast probe clients send to find servers.
@@ -187,4 +188,33 @@ func ParseMotion(b []byte) (Motion, error) {
 		m.Gyro[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[16+4*i:]))
 	}
 	return m, nil
+}
+
+// TypePad is protocol v2: an envelope around one complete v1 packet, used in both
+// directions so that one address can own several pads:
+// magic, 11, version, pad, client u32, inner packet.
+const (
+	TypePad      byte = 11
+	Version      byte = 2
+	PadHeaderLen      = 8
+
+	MaxPadID byte = 15
+	PadProbe byte = 0xFF // checks link and token without creating a pad
+)
+
+// MarshalPad wraps inner for one pad of a client (a random id per app install).
+func MarshalPad(pad byte, client uint32, inner []byte) []byte {
+	b := make([]byte, PadHeaderLen, PadHeaderLen+len(inner))
+	b[0], b[1], b[2], b[3] = Magic, TypePad, Version, pad
+	binary.LittleEndian.PutUint32(b[4:], client)
+	return append(b, inner...)
+}
+
+// ParsePad splits an envelope. It accepts any version, so that the caller can
+// answer a mismatch; inner aliases b and is not validated.
+func ParsePad(b []byte) (version, pad byte, client uint32, inner []byte, err error) {
+	if len(b) < PadHeaderLen || b[0] != Magic || b[1] != TypePad {
+		return 0, 0, 0, nil, ErrBadPacket
+	}
+	return b[2], b[3], binary.LittleEndian.Uint32(b[4:]), b[PadHeaderLen:], nil
 }

@@ -21,7 +21,7 @@ func TestResolveTokenPrecedenceAndPersistence(t *testing.T) {
 	}
 
 	first, src, err := resolveToken("", "", path)
-	if err != nil || len(first) != 8 || !strings.HasPrefix(src, "new file") {
+	if err != nil || len(first) != minTokenLen || !strings.HasPrefix(src, "new file") {
 		t.Fatalf("first run: %q %q %v", first, src, err)
 	}
 	second, src, _ := resolveToken("", "", path)
@@ -57,5 +57,25 @@ func TestWindowsTaskCommand(t *testing.T) {
 	got := windowsTaskCommand(`C:\Program Files\x\xpadlinkd.exe`, []string{"-listen", ":9777"})
 	if got != `"C:\Program Files\x\xpadlinkd.exe" -listen :9777` {
 		t.Fatal(got)
+	}
+	if got := windowsTaskCommand("x", []string{"-dsu", "", "-token", "a b"}); got != `"x" -dsu "" -token "a b"` {
+		t.Fatal(got)
+	}
+}
+
+func TestSystemdQuoteStopsExpansion(t *testing.T) {
+	if got := systemdQuote("my$HOME%h"); got != "my$$HOME%%h" {
+		t.Fatal(got)
+	}
+	if got := systemdQuote(""); got != `""` {
+		t.Fatal(got)
+	}
+}
+
+func TestHasTokenFlag(t *testing.T) {
+	for arg, want := range map[string]bool{"-token": true, "--token=x": true, "-max": false, "token": false, "": false} {
+		if hasTokenFlag([]string{arg}) != want {
+			t.Errorf("%q: want %v", arg, want)
+		}
 	}
 }

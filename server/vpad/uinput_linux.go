@@ -261,8 +261,19 @@ func (p *uinputPad) ioctl(req, arg uintptr) error {
 	return err
 }
 
+// ioctlPtr keeps arg a pointer until the syscall: as a uintptr it would not follow
+// the buffer if the stack moved.
 func (p *uinputPad) ioctlPtr(req uintptr, arg unsafe.Pointer) error {
-	return p.ioctl(req, uintptr(arg))
+	var errno syscall.Errno
+	if err := p.rc.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, req, uintptr(arg))
+	}); err != nil {
+		return err
+	}
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 func (p *uinputPad) Update(s proto.State) error {

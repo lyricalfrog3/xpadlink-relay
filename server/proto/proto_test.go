@@ -88,3 +88,35 @@ func TestReplyPackets(t *testing.T) {
 		}
 	}
 }
+
+func TestPadEnvelope(t *testing.T) {
+	b := MarshalPad(3, 0x11223344, MarshalAck(2))
+	want := []byte{0xA7, 11, 2, 3, 0x44, 0x33, 0x22, 0x11, 0xA7, 2, 2}
+	if !bytes.Equal(b, want) {
+		t.Fatalf("got % x, want % x", b, want)
+	}
+	v, pad, client, inner, err := ParsePad(b)
+	if err != nil || v != Version || pad != 3 || client != 0x11223344 || !bytes.Equal(inner, MarshalAck(2)) {
+		t.Fatalf("%d %d %x % x %v", v, pad, client, inner, err)
+	}
+	b[2] = 9 // other versions parse, so they can be answered
+	if v, _, _, _, err := ParsePad(b); err != nil || v != 9 {
+		t.Fatalf("version %d %v", v, err)
+	}
+}
+
+func TestParsePadRejectsGarbage(t *testing.T) {
+	good := MarshalPad(0, 1, nil)
+	for i := 0; i < PadHeaderLen; i++ {
+		if _, _, _, _, err := ParsePad(good[:i]); err == nil {
+			t.Errorf("%d byte header accepted", i)
+		}
+	}
+	for _, i := range []int{0, 1} {
+		b := bytes.Clone(good)
+		b[i]++
+		if _, _, _, _, err := ParsePad(b); err == nil {
+			t.Errorf("wrong byte %d accepted", i)
+		}
+	}
+}

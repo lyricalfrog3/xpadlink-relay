@@ -52,7 +52,8 @@ func installService(args []string) error {
 	if err != nil {
 		return err
 	}
-	tok, _, err := resolveToken("", os.Getenv("XPADLINK_TOKEN"), path)
+	// The service doesn't inherit XPADLINK_TOKEN, so it uses the file.
+	tok, _, err := resolveToken("", "", path)
 	if err != nil {
 		return err
 	}
@@ -73,8 +74,30 @@ func installService(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("installed and started. token: %s\n", tok)
+	if hasTokenFlag(args) {
+		fmt.Println("installed and started, with the token you passed")
+	} else {
+		fmt.Printf("installed and started. token: %s\n", tok)
+	}
 	return nil
+}
+
+func hasTokenFlag(args []string) bool {
+	for _, a := range args {
+		if name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name == "token" && a[0] == '-' {
+			return true
+		}
+	}
+	return false
+}
+
+// writePrivate writes a service file only its owner can read: the arguments may
+// hold a token. The chmod covers a file left by an older version.
+func writePrivate(path, content string) error {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 func uninstallService() error {
@@ -100,6 +123,7 @@ func run(name string, args ...string) error {
 // ---- Linux: systemd user unit ----
 
 func systemdQuote(s string) string {
+	s = strings.NewReplacer("%", "%%", "$", "$$").Replace(s) // systemd expands both
 	if s != "" && !strings.ContainsAny(s, " \t\"'\\") {
 		return s
 	}
@@ -111,7 +135,7 @@ func systemdUnit(exe string, args []string) string {
 	for _, a := range args {
 		parts = append(parts, systemdQuote(a))
 	}
-	return "[Unit]\nDescription=XPadLink daemon (phone as gamepad)\nAfter=network-online.target\n\n" +
+	return "[Unit]\nDescription=XPadLink Relay daemon (controllers from a phone)\nAfter=network-online.target\n\n" +
 		"[Service]\nExecStart=" + strings.Join(parts, " ") + "\nRestart=on-failure\nRestartSec=2\n\n" +
 		"[Install]\nWantedBy=default.target\n"
 }
@@ -132,13 +156,17 @@ func installSystemd(exe string, args []string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(p, []byte(systemdUnit(exe, args)), 0o644); err != nil {
+	if err := writePrivate(p, systemdUnit(exe, args)); err != nil {
 		return err
 	}
 	if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	return run("systemctl", "--user", "enable", "--now", serviceName+".service")
+	if err := run("systemctl", "--user", "enable", serviceName+".service"); err != nil {
+		return err
+	}
+	// Restart, not start: a running service must pick up a new binary and flags.
+	return run("systemctl", "--user", "restart", serviceName+".service")
 }
 
 func uninstallSystemd() error {
@@ -195,7 +223,7 @@ func installLaunchd(exe string, args []string) error {
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(plist, []byte(launchdPlist(exe, args, logPath)), 0o644); err != nil {
+	if err := writePrivate(plist, launchdPlist(exe, args, logPath)); err != nil {
 		return err
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid())
@@ -220,8 +248,8 @@ func uninstallLaunchd() error {
 func windowsTaskCommand(exe string, args []string) string {
 	parts := []string{`"` + exe + `"`}
 	for _, a := range args {
-		if strings.ContainsAny(a, " \t") {
-			a = `\"` + a + `\"`
+		if a == "" || strings.ContainsAny(a, " \t") {
+			a = `"` + a + `"`
 		}
 		parts = append(parts, a)
 	}

@@ -23,6 +23,9 @@ import (
 	"xpadlink/vpad"
 )
 
+// maxMaxPads bounds -max: a slot must fit a byte, and games stop far below this.
+const maxMaxPads = 16
+
 func main() {
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		if err := runSubcommand(os.Args[1], os.Args[2:]); err != nil {
@@ -41,6 +44,9 @@ func main() {
 	dry := flag.Bool("dry", false, "log input instead of creating uinput devices")
 	level := flag.String("log-level", "", "debug, info, warn or error (default info, debug with -dry)")
 	flag.Parse()
+	if *maxPads < 1 || *maxPads > maxMaxPads {
+		fatal("invalid -max", fmt.Errorf("%d is not between 1 and %d", *maxPads, maxMaxPads))
+	}
 
 	lvl := slog.LevelInfo
 	if *dry {
@@ -77,7 +83,14 @@ func main() {
 	if err != nil {
 		fatal("listen", err)
 	}
-	log.Info("listening", "addr", conn.LocalAddr().String(), "token", *token, "token_source", tokSrc, "dry", *dry)
+	log.Info("listening", "addr", conn.LocalAddr().String(), "token_source", tokSrc, "dry", *dry)
+	if fi, err := os.Stderr.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		// Only on a terminal: a log file or the journal must not hold the token.
+		fmt.Fprintln(os.Stderr, "token:", *token)
+	}
+	if len(*token) < minTokenLen {
+		log.Warn("the token is short enough to guess; for a new one, delete the token file and restart", "length", len(*token))
+	}
 	logLANAddrs(addr.Port)
 
 	var sink hub.MotionSink
@@ -125,7 +138,7 @@ func main() {
 
 	go readUDP(ctx, conn, in)
 
-	tick := time.NewTicker(500 * time.Millisecond)
+	tick := time.NewTicker(100 * time.Millisecond) // also paces the release of stuck input
 	defer tick.Stop()
 	for {
 		select {
@@ -136,7 +149,6 @@ func main() {
 			if reply := h.Handle(m.pkt, m.from, now); reply != nil {
 				send(conn, btl, m.from, reply)
 			}
-			h.Reap(now)
 		case now := <-tick.C:
 			h.Reap(now)
 		}

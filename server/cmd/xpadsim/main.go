@@ -1,6 +1,7 @@
 // xpadsim is a fake client for testing the server without a phone.
 // It sweeps the left stick in a circle, taps A once a second and prints any
-// rumble the server forwards.
+// rumble the server forwards. With -pads N it acts as a phone relaying N
+// controllers over one socket (see relay.go).
 package main
 
 import (
@@ -8,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"os"
 	"time"
 
 	"xpadlink/proto"
@@ -17,13 +19,29 @@ func main() {
 	server := flag.String("server", "127.0.0.1:9777", "server host:port")
 	token := flag.String("token", "", "server token")
 	dur := flag.Duration("for", 10*time.Second, "how long to run")
+	pads := flag.Int("pads", 0, "relay this many pads (1..16) over one socket, 0 = single v1 client")
+	loss := flag.Float64("loss", 0, "with -pads: fraction of outgoing packets to drop, e.g. 0.2")
+	hotplug := flag.Bool("hotplug", false, "with -pads: the last pad leaves for 2 s mid run and rejoins")
 	flag.Parse()
+	if *pads < 0 || *pads > int(proto.MaxPadID)+1 {
+		log.Fatal("-pads must be 0..16")
+	}
+	if *hotplug && *dur < 5*time.Second {
+		log.Fatal("-hotplug needs -for 5s or more")
+	}
 
 	conn, err := net.Dial("udp", *server)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer conn.Close()
+
+	if *pads > 0 {
+		if !relay(conn, *token, *pads, *dur, *loss, *hotplug) {
+			os.Exit(1)
+		}
+		return
+	}
 
 	buf := make([]byte, 64)
 	conn.Write(proto.MarshalHello(*token, "xpadsim"))
