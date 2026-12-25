@@ -18,9 +18,9 @@ Start with two controllers, one USB and one Bluetooth. Add the rest once that wo
 
 ## 2. Two controllers, one USB and one Bluetooth
 
-- [ ] Set the mode switch of each G6 to **X** (not V3, which acts as a touchscreen).
-- [ ] Plug in a G6 through the hub. It appears as Player 1, tagged USB.
-- [ ] Pair the DualShock in Android settings, then return to the app. It appears as Player 2, tagged BT. Its touchpad and motion sensor add no players.
+- [ ] Set multi-mode controllers to Xbox (X-input) mode. Their phone game mode acts as a touchscreen.
+- [ ] Plug in a controller through the hub. It appears as Player 1, tagged USB.
+- [ ] Pair another one in Android settings, then return to the app. It appears as Player 2, tagged BT. A touchpad or motion sensor adds no players.
 - [ ] `evtest` lists `XPadLink - Xbox Controller 1 (...)` and `XPadLink - Xbox Controller 2 (...)`.
 - [ ] Run `evtest /dev/input/eventX` for each, in two terminals. For each controller, check every row, and that **the other terminal stays silent**:
 
@@ -37,7 +37,7 @@ Start with two controllers, one USB and one Bluetooth. Add the rest once that wo
 
 - [ ] Hold A on one and move a stick on the other: both register, nothing mixes.
 - [ ] B, Back, Select, the D-pad and the sticks never leave or move the app.
-- [ ] Swipe the DualShock touchpad and click it: nothing in the app is tapped.
+- [ ] Swipe and click the touchpad of a PlayStation controller: nothing in the app is tapped.
 
 ## 3. Nothing sticks
 
@@ -60,8 +60,8 @@ While holding A and a stick on both controllers (watch both `evtest` windows):
 
 ## 6. All controllers
 
-- [ ] Connect the DualShock and both G6 pads, then a fourth. Repeat the mixing test from step 2.
-- [ ] Two identical G6 pads: unplug both, replug in the other order. Note whether they swap players.
+- [ ] Connect all four controllers. Repeat the mixing test from step 2.
+- [ ] Two identical controllers: unplug both, replug in the other order. Note whether they swap players.
 - [ ] Any controller that is missing: look for the `not a pad` line in the log. If Android reports it as a mouse or keyboard, try its other modes (often Home + X or a mode switch).
 - [ ] Play for 30 minutes dimmed, with the video stream running. Watch the ping, the phone's battery and heat.
 - [ ] Turn the phone's screen off mid-game: input is expected to stop and release.

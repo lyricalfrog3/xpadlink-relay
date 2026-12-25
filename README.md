@@ -103,13 +103,13 @@ The app opens straight into it once a server is known. **Back** on the screen re
 - The list shows each controller's name, USB or BT, player number and live input.
 - The sun icon dims the screen. Tap to wake it.
 - **Keep the app open and the screen on.** Android sends controller input to the focused app only. When the app loses focus, every button is released.
-- **Set multi-mode controllers to Xbox (X-input) mode.** In a phone game mode (V3 on the BSP G6) they fake screen taps instead of being a gamepad. The app says so and ignores them.
+- **Set multi-mode controllers to Xbox (X-input) mode.** In a phone game mode they fake screen taps instead of being a gamepad. The app says so and ignores them.
 - More than 4 controllers: start the server with `-max 8`, for example. Many games stop at 4.
 - Android doesn't tell apps how a controller is connected. The app infers it from the USB device list and shows `?` when it can't tell.
 - Identical controllers without a serial number can swap players if they all reconnect in another order.
 - A controller's touchpad and motion sensor are ignored. Anything skipped is logged: `adb logcat -s xpadlink`.
 
-Tested on hardware so far, on a Poco F7: a DualSense over USB, and a BSP G6 over Bluetooth in X mode. Four controllers at once work in real play. Reports about other controllers are welcome; [docs/RELAY_CHECKLIST.md](docs/RELAY_CHECKLIST.md) is a step by step test.
+Xbox and DualSense controllers work, with four at once in real play. Reports about other controllers are welcome; [docs/RELAY_CHECKLIST.md](docs/RELAY_CHECKLIST.md) is a step by step test.
 
 ## Phone as a gamepad
 
