@@ -109,7 +109,7 @@ The app opens straight into it once a server is known. **Back** on the screen re
 - Identical controllers without a serial number can swap players if they all reconnect in another order.
 - A controller's touchpad and motion sensor are ignored. Anything skipped is logged: `adb logcat -s xpadlink`.
 
-Tested on hardware so far: a DualSense over USB on a Poco F7. Reports about other controllers are welcome; [docs/RELAY_CHECKLIST.md](docs/RELAY_CHECKLIST.md) is a step by step test.
+Tested on hardware so far, on a Poco F7: a DualSense over USB, and a BSP G6 over Bluetooth in X mode. Reports about other controllers are welcome; [docs/RELAY_CHECKLIST.md](docs/RELAY_CHECKLIST.md) is a step by step test.
 
 ## Phone as a gamepad
 
