@@ -56,7 +56,13 @@ jobs:
             "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > key.properties
       - name: build
         working-directory: app/xpadlink_app
-        run: flutter build apk --release
+        # A release gets its version from the tag, and a rising number so phones accept updates.
+        run: |
+          version=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=(--build-name "${GITHUB_REF_NAME#v}" --build-number "$GITHUB_RUN_NUMBER")
+          fi
+          flutter build apk --release "${version[@]}"
       - name: rename
         run: cp app/xpadlink_app/build/app/outputs/flutter-apk/app-release.apk xpadlink-relay.apk
       # Kept for one day only, to spare Actions storage.
