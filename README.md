@@ -175,19 +175,19 @@ A pad that reports an analog trigger axis is read as analog. The L2/R2 key is on
 `xpadlinkd install` registers a per-user service that starts at login and restarts on failure.
 The token is saved once and reused, so the phone never needs a new one.
 
-| | Linux | macOS | Windows |
-|---|---|---|---|
-| Install | `xpadlinkd install` | `xpadlinkd install` | `xpadlinkd install` |
-| Mechanism | systemd user unit | launchd LaunchAgent | scheduled task at logon |
-| Logs | `journalctl --user -u xpadlinkd -f` | `~/Library/Logs/xpadlinkd.log` | Task Scheduler history |
-| Stop and remove | `xpadlinkd uninstall` | `xpadlinkd uninstall` | `xpadlinkd uninstall` |
-| Token file | `~/.config/xpadlink/token` | `~/Library/Application Support/xpadlink/token` | `%AppData%\xpadlink\token` |
+| | Linux | Windows |
+|---|---|---|
+| Install | `xpadlinkd install` | `xpadlinkd install` |
+| Mechanism | systemd user unit | scheduled task at logon |
+| Logs | `journalctl --user -u xpadlinkd -f` | Task Scheduler history |
+| Stop and remove | `xpadlinkd uninstall` | `xpadlinkd uninstall` |
+| Token file | `~/.config/xpadlink/token` | `%AppData%\xpadlink\token` |
 
 - Pass server flags after `install`: `xpadlinkd install -max 2 -log-level debug`.
 - Show the token any time: `xpadlinkd token`.
 - Linux: to start at boot instead of at login, run `loginctl enable-linger $USER`.
 - Keep the binary where it is: the service points at its current path. Run `install` again after moving it.
-- macOS and Windows can run the daemon, but only Linux can create the virtual pad (uinput). Use `-dry` there.
+- Windows can run the daemon, but only Linux can create the virtual pad (uinput). Use `-dry` there.
 
 ## Security
 
@@ -244,7 +244,7 @@ Test without a phone: `xpadlinkd -token abc &` then `go run ./cmd/xpadsim -token
 
 ### Known gaps
 
-- Linux only for virtual pads. macOS and Windows builds compile and pass tests but are untested on real machines.
+- Linux only for virtual pads. The Windows build passes its tests but is untested on a real machine.
 - Motion is experimental. It reaches Cemu, but in the BOTW maze shrine the maze still flips upside down (tested on a phone without a gyroscope, [josuebrunel/xpadlink#32](https://github.com/josuebrunel/xpadlink/issues/32)). It is only wired to Cemu (DSU).
 - Wi-Fi is LAN only with no encryption: the token only stops other people on the network from injecting input. Bluetooth needs pairing, and the link is encrypted by Bluetooth itself.
 - Bluetooth is Linux only, and untested with more than one phone at once.
@@ -272,7 +272,7 @@ App tests, after `make app`: `cd app/xpadlink_app && flutter test`.
 
 Check vibration without a game: connect the phone, then run `go run ./cmd/xpadrumble [/dev/input/eventX]` in `server/`.
 
-- CI (`.github/workflows/ci.yml`): tests on Linux, macOS and Windows, and builds `xpadlinkd` with [GoReleaser](https://goreleaser.com). Pushing a `v*` tag publishes a release; the APK needs the signing secrets described in `.github/workflows/apk.yml`.
+- CI (`.github/workflows/ci.yml`): tests on Linux and Windows, and builds `xpadlinkd` with [GoReleaser](https://goreleaser.com). Pushing a `v*` tag publishes a release; the APK needs the signing secrets described in `.github/workflows/apk.yml`.
 - Wire format: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - `server/`: Go daemon (`proto`, `hub`, `bt`, `vpad`, `dsu`, `cmd/`).
 - `app/lib/`: Flutter screens and links. Relay mode is `relay.dart` and `relay_screen.dart`.
